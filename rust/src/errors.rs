@@ -3,7 +3,7 @@ use std::io;
 use reqwest;
 use thiserror::Error;
 
-#[derive(Error, Debug)]
+#[derive(Error, Debug, PartialEq, Eq, Clone, Copy)]
 pub enum RzInitError {
     #[error("No rizin session open. Please specify path")]
     NoSessionOpenError,
