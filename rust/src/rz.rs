@@ -9,9 +9,9 @@
 
 use std::option::Option;
 
-use serde_json;
 use serde_json::Value;
 
+use crate::errors::RzInitError;
 use crate::rzpipe::RzPipe;
 
 pub struct Rz {
@@ -22,7 +22,7 @@ pub struct Rz {
 impl Default for Rz {
     fn default() -> Rz {
         Rz::new::<&str>(None).unwrap_or(Rz {
-            pipe: RzPipe::None {},
+            pipe: RzPipe::None,
             readin: "".to_owned(),
         })
     }
@@ -32,11 +32,9 @@ impl Default for Rz {
 // i.e. The ones that are not currently abstracted by the Rizin API.
 // Ideally, all commonly used commands must be supported for easier use.
 impl Rz {
-    // TODO: Use an error type
-    pub fn new<T: AsRef<str>>(path: Option<T>) -> Result<Rz, String> {
+    pub fn new<T: AsRef<str>>(path: Option<T>) -> Result<Rz, RzInitError> {
         if path.is_none() && !Rz::in_session() {
-            let e = "No rizin session open. Please specify path.".to_owned();
-            return Err(e);
+            return Err(RzInitError::NoSessionOpenError);
         }
 
         let pipe = open_pipe!(path.as_ref());
@@ -46,9 +44,7 @@ impl Rz {
                 pipe,
                 readin: String::new(),
             }),
-            Err(_) => {
-                Err("Path could not be resolved or we do not have an open session!".to_owned())
-            }
+            Err(_) => Err(RzInitError::PathNotResolvableError),
         }
     }
 
@@ -77,17 +73,86 @@ impl Rz {
         res
     }
 
-    pub fn recv_json(&mut self) -> Value {
+    pub fn recv_json(&mut self) -> Result<Value, serde_json::Error> {
         let mut res = self.recv().replace('\n', "");
         if res.is_empty() {
             res = "{}".to_owned();
         }
 
-        // TODO: this should probably return a Result<Value, Error>
-        serde_json::from_str(&res).unwrap()
+        serde_json::from_str(&res)
     }
 
     pub fn flush(&mut self) {
         self.readin = String::from("");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_rz_default() {
+        let mut rz = Rz::default();
+        assert_eq!(rz.recv(), "");
+    }
+
+    #[test]
+    fn test_rz_new_no_session() {
+        if !Rz::in_session() {
+            let res = Rz::new::<&str>(None);
+            assert_eq!(res.err(), Some(RzInitError::NoSessionOpenError));
+        }
+    }
+
+    #[test]
+    fn test_rz_new_invalid_path() {
+        let res = Rz::new(Some("non_existent_binary_xyz_12345"));
+        assert_eq!(res.err(), Some(RzInitError::PathNotResolvableError));
+    }
+
+    #[test]
+    fn test_rz_from() {
+        let mut rz = Rz::from(RzPipe::None);
+        assert_eq!(rz.recv(), "");
+    }
+
+    #[test]
+    fn test_recv_json_empty() {
+        let mut rz = Rz::from(RzPipe::None);
+        let val = rz.recv_json();
+        assert!(val.is_ok());
+        assert_eq!(val.unwrap(), serde_json::json!({}));
+    }
+
+    #[test]
+    fn test_recv_json_valid() {
+        let mut rz = Rz::from(RzPipe::None);
+        rz.readin = r#"{"arch": "x86", "bits": 64}"#.to_string();
+        let val = rz
+            .recv_json()
+            .expect("Valid JSON should parse successfully");
+        assert_eq!(val["arch"], "x86");
+        assert_eq!(val["bits"], 64);
+        assert_eq!(rz.readin, "");
+    }
+
+    #[test]
+    fn test_recv_json_invalid() {
+        let mut rz = Rz::from(RzPipe::None);
+        rz.readin = "malformed: not json {".to_string();
+        let res = rz.recv_json();
+        assert!(
+            res.is_err(),
+            "Invalid JSON must return an error without panicking"
+        );
+    }
+
+    #[test]
+    fn test_flush() {
+        let mut rz = Rz::from(RzPipe::None);
+        rz.readin = "some data".to_string();
+        rz.flush();
+        assert_eq!(rz.readin, "");
     }
 }
